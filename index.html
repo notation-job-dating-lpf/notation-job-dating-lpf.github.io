@@ -608,7 +608,9 @@
   .suivi-wrap{max-width:1120px; margin:0 auto; padding:calc(26px + var(--safe-t)) 24px calc(40px + var(--safe-b));}
   .suivi-head{display:flex; align-items:flex-end; justify-content:space-between; gap:16px; flex-wrap:wrap;}
   .suivi-head h1{font-size:40px; line-height:1.05; color:var(--cream);}
-  .suivi-head-acts{display:flex; gap:8px;}
+  .suivi-head-acts{display:flex; gap:8px; flex-wrap:wrap;}
+  #suivi .tb-btn.tb-danger{border-color:rgba(255,140,66,.55); color:#FFB98A;}
+  #suivi .tb-btn.tb-danger:hover{border-color:var(--coral); background:rgba(255,140,66,.16);}
   .suivi-live{display:flex; align-items:center; gap:8px; margin:8px 0 0; font-size:14px; color:rgba(244,234,216,.75);}
   .suivi-live i{width:9px; height:9px; border-radius:50%; background:#4ADE80; box-shadow:0 0 0 0 rgba(74,222,128,.6); animation:pulse-vert 1.6s ease-out infinite;}
   .suivi-live.ko i{background:var(--coral); animation:none;}
@@ -763,6 +765,7 @@
       </div>
       <div class="suivi-head-acts">
         <button type="button" class="tb-btn" id="suivi-refresh">Actualiser</button>
+        <button type="button" class="tb-btn tb-danger" id="suivi-reset">Tout réinitialiser</button>
         <button type="button" class="tb-btn" id="suivi-quit">Quitter</button>
       </div>
     </header>
@@ -935,6 +938,29 @@
       <button type="submit" class="btn" id="suivi-ok">Entrer</button>
     </div>
   </form>
+</dialog>
+
+<!-- réinitialisation complète (organisateurs) : double confirmation -->
+<dialog id="dlg-reset1" aria-labelledby="reset1-title">
+  <div class="dlg-pad">
+    <h2 class="dlg-title" id="reset1-title">Est-ce que tu veux bien tout réinitialiser ?</h2>
+    <p class="dlg-sub">Toutes les notes repartent à zéro : le suivi en direct est vidé et l'historique de chaque tablette est effacé.</p>
+    <div class="dlg-actions">
+      <button type="button" class="btn btn--ghost" data-close>Non</button>
+      <button type="button" class="btn" id="reset1-ok">Oui</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="dlg-reset2" aria-labelledby="reset2-title">
+  <div class="dlg-pad">
+    <h2 class="dlg-title" id="reset2-title">T'es sûr ?</h2>
+    <p class="dlg-sub">Dernière chance : toutes les notes vont être effacées. Une copie du tableau est quand même gardée dans le Google Sheet (onglet « Archive »).</p>
+    <p class="dlg-warn" id="reset-err" hidden></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn btn--ghost" data-close>Non</button>
+      <button type="button" class="btn" id="reset2-ok">Oui, tout réinitialiser</button>
+    </div>
+  </div>
 </dialog>
 
 <dialog id="dlg-send" aria-labelledby="send-title">
@@ -2370,8 +2396,9 @@ async function synchroniser(){
   try{
     const aEnvoyer = store.get('jd3_notes', []).filter(n => n.rev && n.syncRev !== n.rev);
     for(const n of aEnvoyer){
-      const r = await fetch(PDF_UPLOAD_URL, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body: JSON.stringify({ type:"note", note: sansPdf(n) }) });
+      const r = await fetch(PDF_UPLOAD_URL, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body: JSON.stringify({ type:"note", note: sansPdf(n), reinit: jetonLocal() }) });
       const rep = await r.json().catch(() => null);
+      if(rep && !rep.ok && rep.reinit !== undefined){ appliquerReinit(rep.reinit); break; }
       if(rep && rep.ok){
         const l = store.get('jd3_notes', []), x = l.find(z => z.id === n.id);
         if(x && x.rev === n.rev){ x.syncRev = n.rev; store.set('jd3_notes', l); }
@@ -2384,7 +2411,31 @@ async function synchroniser(){
   const l = store.get('jd3_notes', []); let m = false;
   l.forEach(n => { if(!n.rev){ n.rev = 1; m = true; } }); if(m) store.set('jd3_notes', l);
 })();
-setInterval(synchroniser, 30000);
+/* réinitialisation lancée depuis le suivi : chaque tablette le voit et vide son historique */
+const jetonLocal = () => { try{ return localStorage.getItem('jd3_reinit_srv'); }catch(e){ return null; } };
+function viderTablette(){
+  try{ ['jd3_notes','jd3_last','jd3_people','jd3_session'].forEach(k => localStorage.removeItem(k)); }catch(e){}
+  try{ resetForm(); hideRecap(); }catch(e){}
+}
+function appliquerReinit(jeton){
+  if(jeton === undefined || jeton === null) return;
+  jeton = String(jeton);
+  const local = jetonLocal();
+  try{ localStorage.setItem('jd3_reinit_srv', jeton); }catch(e){}
+  if(local === null || local === jeton) return;     // première connexion de la tablette, ou rien de nouveau
+  viderTablette();
+  if($('#suivi').hidden){ route(); toast("Le Job Dating a été réinitialisé par les organisateurs."); }
+}
+async function verifierReinit(){
+  if(!PDF_UPLOAD_URL || !navigator.onLine) return;
+  try{
+    const r = await fetch(`${PDF_UPLOAD_URL}?action=reinit&t=${Date.now()}`);
+    const rep = await r.json();
+    if(rep && rep.ok) appliquerReinit(rep.reinit);
+  }catch(e){}
+}
+verifierReinit().then(synchroniser);
+setInterval(() => verifierReinit().then(synchroniser), 30000);
 window.addEventListener('online', synchroniser);
 form.addEventListener('submit', () => setTimeout(synchroniser, 50));
 
@@ -2430,6 +2481,31 @@ $('#suivi-form').addEventListener('submit', ev => {
   $('#dlg-suivi').close(); ouvrirSuivi();
 });
 $('#suivi-quit').addEventListener('click', fermerSuivi);
+$('#suivi-reset').addEventListener('click', () => openDlg($('#dlg-reset1')));
+$('#reset1-ok').addEventListener('click', () => {
+  $('#dlg-reset1').close(); $('#reset-err').hidden = true; openDlg($('#dlg-reset2'));
+});
+$('#reset2-ok').addEventListener('click', async () => {
+  const b = $('#reset2-ok'), err = $('#reset-err');
+  b.disabled = true; b.textContent = "Réinitialisation…"; err.hidden = true;
+  try{
+    if(!PDF_UPLOAD_URL) throw new Error("service non configuré");
+    const r = await fetch(PDF_UPLOAD_URL, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body: JSON.stringify({ type:"reinit", cle: SUIVI_MDP }) });
+    const rep = await r.json();
+    if(!rep || !rep.ok || rep.reinit === undefined) throw new Error(rep && rep.erreur || "réponse invalide");
+    viderTablette();
+    try{ localStorage.setItem('jd3_reinit_srv', String(rep.reinit)); }catch(e){}
+    $('#dlg-reset2').close();
+    suiviData = []; renderSuivi(); chargerSuivi();
+    toast("Tout a été réinitialisé ✓ Les tablettes se vident d'elles-mêmes dans les 30 secondes.");
+  }catch(e){
+    console.warn(e);
+    err.textContent = "La réinitialisation n'a pas pu se faire (wifi ?). Rien n'a été effacé, réessaie.";
+    err.hidden = false;
+  }finally{
+    b.disabled = false; b.textContent = "Oui, tout réinitialiser";
+  }
+});
 $('#suivi-refresh').addEventListener('click', () => chargerSuivi());
 $('#suivi-tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if(!b) return;
